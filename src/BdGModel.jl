@@ -70,20 +70,13 @@ Because of this, if you want to calculate the filling at a different chemical po
 """
     function FindFilling(M::BdGModel) :: Float64
         @assert M.Ham.is_BdG==true "Use other format for pure hopping Hamiltonian"
-
-        N       =   length(M.Ham.bands[begin])
-        Eks     =   reshape(getindex.(M.Ham.bands, Ref(1:N÷2)), prod(M.bz.gridSize))
-        U11s    =   reshape(getindex.(M.Ham.states, Ref(1:N÷2), Ref(1:N÷2)), prod(M.bz.gridSize))
-        U21s    =   reshape(getindex.(M.Ham.states, Ref(N÷2 + 1: N), Ref(1:N÷2)), prod(M.bz.gridSize))
-        U12s    =   reshape(getindex.(M.Ham.states, Ref(1:N÷2), Ref(N÷2 + 1: N)) , prod(M.bz.gridSize))
-        U22s    =   reshape(getindex.(M.Ham.states, Ref(N÷2 + 1: N), Ref(N÷2 + 1: N)) , prod(M.bz.gridSize))
-
-        nFs     =   DistFunction.(Eks; T=M.T, mu=0.0, stat=M.stat)
-
-        @tullio filling := ((conj(U11s[k1][i, j]) * U11s[k1][i, j] * nFs[k1][j])
-                          + (conj(U21s[k1][i, j]) * U21s[k1][i, j] * (1 - nFs[k1][j])))
-
-        return real(filling) / (prod(M.bz.gridSize) * M.uc_hop.localDim * length(M.uc_hop.basis))
+        N       =   size(M.Ham.states[begin], 1) ÷ 2
+        filling =   0.0
+        for (E, V) in zip(M.Ham.bands, M.Ham.states)
+            f   =   DistFunction(E; T=M.T, mu=0.0, stat=M.stat)
+            filling +=  sum(abs2(V[i, l]) * f[l] for i in 1:N, l in eachindex(E))
+        end
+        return filling / (length(M.Ham.bands) * N)
     end
 
     function FindFilling(mu::Float64, M::BdGModel) :: Float64
@@ -123,46 +116,27 @@ Function to get the correct chemical potential given a filling.
     end
 
 
-    function block_matrix(N::Int)
-        iseven(N) || throw(ArgumentError("N must be even"))
-        M = zeros(Int, N, N)
-        h = N ÷ 2
-        for i in 1:h
-            M[i, i] = 1
-            M[h + i, N - i + 1] = 1
-        end
-        return M
-    end
-
 """
 ```julia
 GetGk!(M::BdGModel)
 ```
-Finding the Greens functions, and anomalous greens functions in momentum space at some chemical potential.
+The Green's functions Gk = <c†_k c_k> and anomalous Green's functions Fk = <c†_k c†_{-k}> at the model's chemical potential.
+In the Nambu basis Ψ_k = (c_k, c†_{-k}), c_k = u γ_k and c†_{-k} = v γ_k, with (u; v) the 2N eigenvectors of H_BdG(k), each
+quasiparticle occupied with f(E_l): Gk[i, j] = Σ_l conj(u_il) u_jl f(E_l), Fk[i, j] = Σ_l conj(u_il) v_jl f(E_l).
+Every k uses its own 2N states, so no relation between k and -k (inversion, time reversal) is assumed.
 """
     function GetGk!(M::BdGModel)
-
-        N       =   length(M.Ham.bands[begin])
-        Eks     =   reshape(getindex.(M.Ham.bands, Ref(1:N÷2)) , prod(M.bz.gridSize))   ##### Only the negative energies from the bdG spectrum
-
-        temp_states = M.Ham.states .* Ref(block_matrix(size(M.Ham.states[begin])[1]))
-        
-
-        U11s    =   reshape(getindex.(temp_states, Ref(1:N÷2), Ref(1:N÷2)) , prod(M.bz.gridSize))          ##### The 4 different quadrants in the Unitary relating the BdG quasiparticles and the nambu basis
-        U21s    =   reshape(getindex.(temp_states, Ref(N÷2 + 1: N), Ref(1:N÷2)) , prod(M.bz.gridSize))
-        U12s    =   reshape(getindex.(temp_states, Ref(1:N÷2), Ref(N÷2 + 1: N)) , prod(M.bz.gridSize))
-        U22s    =   reshape(getindex.(temp_states, Ref(N÷2 + 1: N), Ref(N÷2 + 1: N)) , prod(M.bz.gridSize))
-
-        nFs     =   DistFunction.(Eks; T=M.T, mu=0.0, stat=M.stat)
-
-        @reduce Gk[k1][i, j] |= sum(l) ((conj(U11s[k1][i, l]) * U11s[k1][j, l] * nFs[k1][l])
-                                      + (conj(U21s[k1][i, l]) * U21s[k1][j, l] * (1 - nFs[k1][l])))
-
-        @reduce Fk[k1][i, j] |= sum(l) ((conj(U11s[k1][i, l]) * U21s[k1][j, l] * nFs[k1][l])
-                                      + (conj(U12s[k1][i, l]) * U22s[k1][j, l] * (1 - nFs[k1][l])))
-        M.Gk    =   reshape(Gk, M.bz.gridSize...)
-        M.Fk    =   reshape(Fk, M.bz.gridSize...)
-
+        N       =   size(M.Ham.states[begin], 1) ÷ 2
+        Gk      =   similar(M.Ham.states)
+        Fk      =   similar(M.Ham.states)
+        for I in eachindex(M.Ham.states)
+            V       =   M.Ham.states[I]
+            cuf     =   conj.(V[1:N, :]) .* transpose(DistFunction(M.Ham.bands[I]; T=M.T, mu=0.0, stat=M.stat))
+            Gk[I]   =   cuf * transpose(V[1:N, :])
+            Fk[I]   =   cuf * transpose(V[N+1:2N, :])
+        end
+        M.Gk    =   Gk
+        M.Fk    =   Fk
     end
 
 
