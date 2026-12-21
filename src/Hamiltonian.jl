@@ -505,7 +505,7 @@ Diagonalize the `Hamiltonian` at all momentum points in the `BZ`. `verbose` is a
 
 """
     function DiagonalizeHamiltonian!(Ham::Hamiltonian ; verbose::Bool=true)
-        sols            =   eigen.(Hermitian.(Ham.H); alg = LinearAlgebra.DivideAndConquer())     ##### zheevd: ~1.7x faster than the default at 30-70 bands
+        sols            =   eigen.(Hermitian.(Ham.H))
         Ham.bands       =   getfield.(sols, :values)
         Ham.states      =   getfield.(sols, :vectors)
         Ham.bandwidth   =   (minimum(first.(Ham.bands)) , maximum(last.(Ham.bands)))
