@@ -413,32 +413,37 @@ Returns the full Hamiltonian at all momentum points in `BZ` (or at the single mo
     end
 
     ##### H(k) on a uniform grid: H(k_I) = H0 + Σₙ e^{2πi Σₑ nₑ (αₑ + (Iₑ - 1) / Nₑ)} Hₙ, a backward FFT of the terms placed at n mod N.
+    ##### Only the matrix elements that carry a term are transformed (e.g. a quarter of them for flavour-diagonal hoppings).
     function FillHamiltonianFFT(F::FourierHamiltonian, ks::AbstractArray, α::Vector{Float64})
         dims    =   size(F.H0, 1)
         N       =   size(ks)
         D       =   length(N)
-        A       =   zeros(ComplexF64, dims, dims, N...)
+        rows, cols, disp, vals  =   F.rows, F.cols, F.disp, F.vals
+        entries =   sort!(unique(rows .+ (cols .- 1) .* dims))     ##### linear indices in H of the elements with terms
+        slot    =   zeros(Int64, dims^2)
+        slot[entries]   .=  eachindex(entries)
+        nE      =   length(entries)
+        A       =   zeros(ComplexF64, nE, N...)
         cells   =   LinearIndices(N)
         nDisp   =   size(F.offsets, 2)
         base    =   Vector{Int64}(undef, nDisp)     ##### linear index of element (0, 0) of each displacement's grid cell in A
         phase   =   Vector{ComplexF64}(undef, nDisp)
         for d in 1:nDisp
             n           =   view(F.offsets, :, d)
-            base[d]     =   (cells[CartesianIndex(ntuple(e -> mod(n[e], N[e]) + 1, D))] - 1) * dims^2
+            base[d]     =   (cells[CartesianIndex(ntuple(e -> mod(n[e], N[e]) + 1, D))] - 1) * nE
             phase[d]    =   cispi(2 * sum(n[e] * α[e] for e in 1:D))
         end
-        rows, cols, disp, vals  =   F.rows, F.cols, F.disp, F.vals
         @inbounds for t in eachindex(vals)
-            A[base[disp[t]] + rows[t] + (cols[t] - 1) * dims]  +=  phase[disp[t]] * vals[t]
+            A[base[disp[t]] + slot[rows[t] + (cols[t] - 1) * dims]]   +=  phase[disp[t]] * vals[t]
         end
-        bfft!(A, 3 : D + 2)
+        nE > 0 && bfft!(A, 2 : D + 1)
 
         Hs      =   similar(ks, Matrix{ComplexF64})
         @inbounds for I in CartesianIndices(ks)
-            H   =   Matrix{ComplexF64}(undef, dims, dims)
-            o   =   (cells[I] - 1) * dims^2
-            for j in 1:dims, i in 1:dims
-                H[i, j]     =   A[o + i + (j - 1) * dims] + F.H0[i, j]
+            H   =   copy(F.H0)
+            o   =   (cells[I] - 1) * nE
+            for e in 1:nE
+                H[entries[e]]   +=  A[o + e]
             end
             Hs[I]   =   H
         end
@@ -500,7 +505,7 @@ Diagonalize the `Hamiltonian` at all momentum points in the `BZ`. `verbose` is a
 
 """
     function DiagonalizeHamiltonian!(Ham::Hamiltonian ; verbose::Bool=true)
-        sols            =   eigen.(Hermitian.(Ham.H))
+        sols            =   eigen.(Hermitian.(Ham.H); alg = LinearAlgebra.DivideAndConquer())     ##### zheevd: ~1.7x faster than the default at 30-70 bands
         Ham.bands       =   getfield.(sols, :values)
         Ham.states      =   getfield.(sols, :vectors)
         Ham.bandwidth   =   (minimum(first.(Ham.bands)) , maximum(last.(Ham.bands)))

@@ -202,12 +202,15 @@ Works in any dimensions.
             copyto!(A, (c - 1) * n + 1, G, 1, n)
         end
         fft!(A, length(N) + 1 : length(N) + length(grid))
-        A       ./= prod(grid)
+        Nk      =   prod(grid)
 
         Gr      =   similar(Gs)
         for c in eachindex(Gr)
             G       =   Matrix{ComplexF64}(undef, N...)
-            copyto!(G, 1, A, (LinearIndices(Gr)[c] - 1) * n + 1, n)
+            o       =   (LinearIndices(Gr)[c] - 1) * n
+            @inbounds for i in 1:n
+                G[i]    =   A[o + i] / Nk
+            end
             Gr[c]   =   G
         end
         return Gr

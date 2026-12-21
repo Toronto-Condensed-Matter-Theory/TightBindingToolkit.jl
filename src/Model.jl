@@ -130,11 +130,20 @@ Finding the equal-time Greens functions in momentum space of a `Model`.
 
 """
     function GetGk!(M::Model)
-        ##### G(k) = transpose(U n U†) = conj(U) n Uᵀ, with n the diagonal of occupations of the bands at k
+        ##### G(k) = transpose(U n U†) = conj(U) n Uᵀ, with n the diagonal of occupations of the bands at k, or, since
+        ##### conj(U) Uᵀ = 1, G(k) = 1 - conj(U) (1 - n) Uᵀ. The form with fewer bands of weight above 1e-18 is used.
         M.Gk        =   map(M.Ham.states, M.Ham.bands) do U, Es
             occupied    =   DistFunction(Es; T = M.T, mu = M.mu, stat = M.stat)
-            W           =   conj(U) .* transpose(occupied)
-            return W * transpose(U)
+            filled      =   findall(n -> !(abs(n) <= 1e-18), occupied)     ##### NaN kept, as before
+            holes       =   findall(n -> !(abs(1 - n) <= 1e-18), occupied)
+            if length(filled) <= length(holes)
+                V       =   U[:, filled]
+                return (conj(V) .* transpose(occupied[filled])) * transpose(V)
+            end
+            V           =   U[:, holes]
+            G           =   (conj(V) .* transpose(occupied[holes] .- 1)) * transpose(V)
+            G[diagind(G)]   .+= 1
+            return G
         end
     end
 
@@ -150,7 +159,10 @@ Finding the equal-time Greens functions in real space of a `Model`.
         
         Gr           =  FFTArrayofMatrix(M.Gk)  
         phaseShift   =  MomentumPhaseFFT(M.bz, M.uc)
-        M.Gr         =  Gr .* phaseShift   
+        for I in eachindex(Gr, phaseShift)
+            rmul!(Gr[I], phaseShift[I])
+        end
+        M.Gr         =  Gr
     end
 
 
